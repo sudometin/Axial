@@ -5,15 +5,15 @@
 <h1 align="center">Axial</h1>
 
 <p align="center">
-  <b>A native macOS MRI viewer with a built-in DICOM de-identifier.</b><br>
-  View NIfTI and DICOM scans, then share them safely, all on your Mac.
+  <b>A native macOS MRI viewer with on-device AI segmentation and a DICOM de-identifier.</b><br>
+  View NIfTI and DICOM scans, segment the brain, then share safely, all on your Mac.
 </p>
 
 <p align="center">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-black">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-5.9-orange">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
-  <a href="https://github.com/maasker/Axial/actions"><img alt="Build" src="https://github.com/maasker/Axial/actions/workflows/build.yml/badge.svg"></a>
+  <a href="https://github.com/sudometin/Axial/actions"><img alt="Build" src="https://github.com/sudometin/Axial/actions/workflows/build.yml/badge.svg"></a>
 </p>
 
 > [!IMPORTANT]
@@ -44,6 +44,36 @@ hospital. Most tools do only one of these, are cross-platform ports that don't f
 server. Axial does both, natively, and nothing ever leaves your machine.
 
 ## Features
+
+### What's new in 0.5
+- **3D brain**: a rotatable 3D surface of the head or of every segmented structure. Click a structure to highlight it
+- **Export for 3D printing** as STL, in millimetres
+- **Video export**: slice sweeps, time-series playback and a 3D turntable, as MP4
+- **4D player** for fMRI and other time series, with a live signal plot, mean ± SD and tSNR
+- **Overlays from files**: masks, atlases and statistics maps, resampled by world coordinates, with a threshold
+- **Compare two scans** side by side with linked crosshairs
+- **Measurements**: ruler (mm) and circular ROIs (mean, SD, range, area), exportable as CSV
+- **Batch segmentation**: a folder of scans → one CSV of volumes, plus label maps
+- **Open with Axial**: double-click `.nii` and `.dcm` files in Finder
+- A floating tool dock, scan thumbnails in the sidebar and icon headers in the inspector
+
+### What's new in 0.4
+- **About 10× faster AI**: MeshNet now runs directly on the GPU with Metal Performance Shaders Graph
+  (seconds instead of minutes on Apple silicon)
+- **Cortical parcellation**: 103 Desikan–Killiany regions (precentral, insula, cingulate and more), split into
+  left and right hemispheres
+- Higher-quality **structure segmentation** (24-channel MindMap model)
+- **Click to identify**: hover any voxel to see its structure and volume, and click a name to jump to it
+- **PDF report** with volumes, left/right asymmetry and overlay images
+
+### What's new in 0.3: AI segmentation on your Mac
+- **Extract Brain** (skull stripping) works on any MRI contrast and on CT
+- **Segment Structures** labels 17 tissues and deep structures (cortex, white matter, ventricles, thalamus,
+  hippocampus, amygdala and more) on T1-weighted scans, with **volumes in mL**
+- Runs entirely on-device. No uploads and no Python.
+- Colour overlay with opacity, per-structure show/hide, and a **skull-stripped view**
+- Export labels as NIfTI and volumes as CSV
+- Models: [BrainChop](https://github.com/neuroneural/brainchop) MeshNet (MIT)
 
 ### What's new in 0.2
 - **Redesigned viewer**: rounded image tiles on a dark canvas, colour-coded planes and crosshair lines,
@@ -88,7 +118,7 @@ Requirements: macOS 14 Sonoma or later and Xcode 15 or later.
 
 ```bash
 brew install xcodegen          # generates the .xcodeproj from project.yml
-git clone https://github.com/maasker/Axial.git
+git clone https://github.com/sudometin/Axial.git
 cd Axial
 xcodegen generate
 open Axial.xcodeproj           # then press ⌘R
@@ -98,7 +128,7 @@ open Axial.xcodeproj           # then press ⌘R
 If the preview doesn't appear, run `qlmanage -r` in Terminal to reload Quick Look plug-ins.
 (`.nii.gz` can't have its own Quick Look preview, because macOS treats every `.gz` file as a generic archive.)
 
-Try it with the synthetic data in [`SampleData/`](SampleData): open `phantom_t1.nii.gz`, then drop the
+Try it with the data in [`SampleData/`](SampleData): open `brainchop_t1.nii.gz` and click **✨ AI Segmentation**, or open `phantom_t1.nii.gz`, then drop the
 `dicom_phantom` folder onto **De-identify** to watch it remove the fake patient details and the burned-in text.
 
 ### Controls
@@ -111,6 +141,9 @@ Try it with the synthetic data in [`SampleData/`](SampleData): open `phantom_t1.
 | Maximise a view | Double-click (again to restore) |
 | Open files | ⌘O, or drop anywhere |
 | De-identify | ⇧⌘D, or *De-identify Series* in the viewer toolbar |
+| Measure | Pick the ruler or ROI in the tool dock, then drag on an image |
+| 3D view | Drag to rotate, scroll to zoom, double-click to reset |
+| Play 4D data | ▶ in the tool dock |
 
 ## How it works
 
@@ -121,8 +154,10 @@ Axial/
 ├─ Models/         Volume (RAS+ reorientation, stats), view models
 ├─ Rendering/      Plane geometry, slice extraction, MIP, colormaps
 ├─ Anonymizer/     Confidentiality profile, deterministic hashing, Vision OCR masking
+├─ ML/             Segmentation: conform → normalise → MeshNet on the GPU (MPSGraph) → cleanup → resample, PDF report
 └─ Views/          SwiftUI interface (AppKit for the slice canvas)
 AxialQuickLook/    Finder Quick Look preview extension (shares the IO and rendering code)
+Tools/             NumPy reference implementation used to validate the GPU engine
 ```
 
 - **No third-party dependencies.** The NIfTI and DICOM parsers are written from scratch in Swift, on top of
@@ -138,21 +173,30 @@ AxialQuickLook/    Finder Quick Look preview extension (shares the IO and render
 - Burned-in text detection is best-effort. Faint, rotated or very small text can be missed.
 - De-identification covers the common attributes of the Basic Profile, not every attribute in the standard.
   Check that it meets your ethics or IRB requirements.
-- 4-D NIfTI shows the first volume. NIfTI-2 and `.hdr/.img` pairs aren't supported yet.
+- Segmentation output is for research. It hasn't been validated for clinical use, and structure labels assume
+  a T1-weighted adult brain.
+- 4-D NIfTI loads up to about 1.6 GB of time points. NIfTI-2 and `.hdr/.img` pairs aren't supported yet.
 
 ## Roadmap
 
 - [x] Quick Look extension (v0.2)
-- [ ] On-device skull-stripping and segmentation with Core ML
-- [ ] Overlays (load a label map on top of an anatomical image)
+- [x] On-device skull stripping and structure segmentation (v0.3)
+- [x] 104-class cortical parcellation (v0.4)
+- [x] 3D brain surface rendering (v0.5)
+- [x] Overlays from files (v0.5)
 - [ ] Metal volume rendering
 - [ ] Compressed transfer syntaxes (JPEG Lossless, JPEG 2000, RLE)
-- [ ] Time-series scrubbing for 4-D data
+- [x] 4D time-series player (v0.5)
 
 ## Contributing
 
 Issues and pull requests are welcome. Please **never attach real patient data**; use the generator in
 `SampleData/` to reproduce problems.
+
+## Acknowledgements
+
+Segmentation models from [BrainChop](https://github.com/neuroneural/brainchop) (MIT). See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

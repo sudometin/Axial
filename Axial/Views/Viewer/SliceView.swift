@@ -1,6 +1,17 @@
 import SwiftUI
 import AppKit
 
+/// A measurement drawn over a slice, in image-pixel coordinates.
+struct SliceAnnotation: Equatable {
+    enum Kind: Equatable { case line, circle }
+    let kind: Kind
+    let p0: CGPoint
+    let p1: CGPoint
+    /// Circle radius in image pixels along x and y (pixels may be anisotropic).
+    let radiusPx: CGSize
+    let text: String
+}
+
 /// AppKit view that draws one slice with crosshair and orientation labels, and handles
 /// click/drag (move cursor), scroll and arrow keys (change slice), option- or right-drag (window/level).
 final class SliceNSView: NSView {
@@ -23,12 +34,24 @@ final class SliceNSView: NSView {
     var onHover: (((Int, Int)?) -> Void)?
     var onDoubleClick: (() -> Void)?
 
+    /// When true, dragging draws a measurement instead of moving the crosshair.
+    var drawingMode = false
+    var annotations: [SliceAnnotation] = []
+    var onDrawBegan: ((Int, Int) -> Void)?
+    var onDrawChanged: ((Int, Int) -> Void)?
+    var onDrawEnded: (() -> Void)?
+    private var isDrawing = false
+
     private var scrollAccumulator: CGFloat = 0
     private var lastDragPoint: NSPoint?
     private var isWindowing = false
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: drawingMode ? .crosshair : .arrow)
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     /// Where the image is drawn: aspect-correct (physical size), centred.
@@ -73,7 +96,48 @@ final class SliceNSView: NSView {
             ctx.strokeEllipse(in: CGRect(x: x - 3, y: y - 3, width: 6, height: 6))
         }
 
+        drawAnnotations(ctx, rect)
         drawText(rect)
+    }
+
+    private func screen(_ p: CGPoint, _ rect: CGRect) -> CGPoint {
+        CGPoint(x: rect.minX + p.x / pixelSize.width * rect.width,
+                y: rect.maxY - p.y / pixelSize.height * rect.height)
+    }
+
+    private func drawAnnotations(_ ctx: CGContext, _ rect: CGRect) {
+        guard rect.width > 0, pixelSize.width > 0, pixelSize.height > 0 else { return }
+        let color = NSColor(red: 1.0, green: 0.82, blue: 0.25, alpha: 1)
+        for a in annotations {
+            let p0 = screen(a.p0, rect), p1 = screen(a.p1, rect)
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(1.5)
+            var labelPoint = p1
+            switch a.kind {
+            case .line:
+                ctx.strokeLineSegments(between: [p0, p1])
+                ctx.setFillColor(color.cgColor)
+                for p in [p0, p1] { ctx.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)) }
+                labelPoint = CGPoint(x: (p0.x + p1.x) / 2 + 6, y: (p0.y + p1.y) / 2 + 6)
+            case .circle:
+                let rx = a.radiusPx.width / pixelSize.width * rect.width
+                let ry = a.radiusPx.height / pixelSize.height * rect.height
+                ctx.setFillColor(color.withAlphaComponent(0.12).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p0.x - rx, y: p0.y - ry, width: 2 * rx, height: 2 * ry))
+                ctx.strokeEllipse(in: CGRect(x: p0.x - rx, y: p0.y - ry, width: 2 * rx, height: 2 * ry))
+                labelPoint = CGPoint(x: p0.x + rx * 0.72 + 4, y: p0.y + ry * 0.72 + 4)
+            }
+            let text = NSAttributedString(string: a.text, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor.black,
+            ])
+            let size = text.size()
+            let box = CGRect(x: labelPoint.x, y: labelPoint.y, width: size.width + 10, height: size.height + 4)
+            ctx.setFillColor(color.withAlphaComponent(0.92).cgColor)
+            ctx.addPath(CGPath(roundedRect: box, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            ctx.fillPath()
+            text.draw(at: CGPoint(x: box.minX + 5, y: box.minY + 2))
+        }
     }
 
     private func drawText(_ rect: CGRect) {
@@ -122,6 +186,11 @@ final class SliceNSView: NSView {
             return
         }
         let p = location(event)
+        if drawingMode, !event.modifierFlags.contains(.option), let px = pixel(at: p, clamp: true) {
+            isDrawing = true
+            onDrawBegan?(px.0, px.1)
+            return
+        }
         if event.modifierFlags.contains(.option) {
             isWindowing = true
             lastDragPoint = p
@@ -133,11 +202,19 @@ final class SliceNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         let p = location(event)
+        if isDrawing {
+            if let px = pixel(at: p, clamp: true) { onDrawChanged?(px.0, px.1) }
+            return
+        }
         if isWindowing { windowDrag(to: p) } else { select(p) }
         onHover?(pixel(at: p, clamp: false))
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isDrawing {
+            isDrawing = false
+            onDrawEnded?()
+        }
         isWindowing = false
         lastDragPoint = nil
     }
@@ -215,6 +292,11 @@ struct SliceView: NSViewRepresentable {
     var onWindowDrag: ((CGFloat, CGFloat) -> Void)?
     var onHover: (((Int, Int)?) -> Void)?
     var onDoubleClick: (() -> Void)?
+    var drawingMode: Bool = false
+    var annotations: [SliceAnnotation] = []
+    var onDrawBegan: ((Int, Int) -> Void)?
+    var onDrawChanged: ((Int, Int) -> Void)?
+    var onDrawEnded: (() -> Void)?
 
     func makeNSView(context: Context) -> SliceNSView { SliceNSView() }
 
@@ -235,6 +317,12 @@ struct SliceView: NSViewRepresentable {
         view.onWindowDrag = onWindowDrag
         view.onHover = onHover
         view.onDoubleClick = onDoubleClick
+        view.drawingMode = drawingMode
+        view.annotations = annotations
+        view.onDrawBegan = onDrawBegan
+        view.onDrawChanged = onDrawChanged
+        view.onDrawEnded = onDrawEnded
+        view.window?.invalidateCursorRects(for: view)
         view.needsDisplay = true
     }
 }

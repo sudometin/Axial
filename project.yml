@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: "5"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Automatic
@@ -34,6 +34,19 @@ targets:
         LSApplicationCategoryType: public.app-category.medical
         NSHumanReadableCopyright: "© 2026 Matin Hassanloo. MIT License."
         NSPrincipalClass: NSApplication
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: NIfTI Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Default
+            LSItemContentTypes: [com.matinhassanloo.axial.nifti]
+          - CFBundleTypeName: DICOM Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Default
+            LSItemContentTypes: [org.nema.dicom]
+          - CFBundleTypeName: Compressed NIfTI Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            CFBundleTypeExtensions: [gz]
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.matinhassanloo.axial.nifti
             UTTypeDescription: NIfTI-1 Image
@@ -63,7 +76,8 @@ targets:
           - Info.plist
           - "*.entitlements"
       - path: Axial/IO
-      - path: Axial/Rendering
+      - path: Axial/Rendering/SliceRenderer.swift
+      - path: Axial/Rendering/Colormap.swift
       - path: Axial/Utilities
       - path: Axial/Models/Volume.swift
     info:

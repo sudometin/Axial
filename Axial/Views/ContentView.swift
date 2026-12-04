@@ -28,6 +28,8 @@ struct ContentView: View {
                 LoadingOverlay(message: model.loadingMessage)
             }
         }
+        .onAppear { openPendingFiles() }
+        .onChange(of: FileOpenCenter.shared.pending) { openPendingFiles() }
         .alert(
             model.alert?.title ?? "",
             isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } }),
@@ -37,6 +39,11 @@ struct ContentView: View {
         } message: { alert in
             Text(alert.message)
         }
+    }
+
+    private func openPendingFiles() {
+        let urls = FileOpenCenter.shared.take()
+        if !urls.isEmpty { model.open(urls) }
     }
 
     @ViewBuilder
@@ -51,6 +58,9 @@ struct ContentView: View {
             }
         case .anonymizer:
             AnonymizerView(model: model.anonymizer)
+                .transition(.opacity)
+        case .batch:
+            BatchView(model: model.batch)
                 .transition(.opacity)
         case nil:
             WelcomeView()
@@ -96,6 +106,23 @@ struct SidebarView: View {
                     Image(systemName: "checkmark.shield")
                 }
                 .tag(SidebarItem.anonymizer)
+
+                Label {
+                    HStack {
+                        Text("Batch Segmentation")
+                        Spacer()
+                        if model.batch.isRunning {
+                            ProgressView().controlSize(.mini)
+                        } else if !model.batch.items.isEmpty {
+                            Text("\(model.batch.items.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: "tablecells")
+                }
+                .tag(SidebarItem.batch)
             }
         }
         .listStyle(.sidebar)
@@ -131,16 +158,36 @@ struct VolumeRow: View {
     let volume: Volume
 
     var body: some View {
-        Label {
+        HStack(spacing: 10) {
+            Group {
+                if let thumbnail = volume.thumbnail {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: volume.kind == .dicom ? "square.stack.3d.up" : "cube")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
+
             VStack(alignment: .leading, spacing: 1) {
                 Text(volume.name).lineLimit(1)
-                Text("\(volume.kind.rawValue) · \(volume.dimensionsDescription)")
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        } icon: {
-            Image(systemName: volume.isTwoDimensional ? "photo" : (volume.kind == .dicom ? "square.stack.3d.up" : "cube"))
         }
+        .padding(.vertical, 2)
+    }
+
+    private var detail: String {
+        var s = "\(volume.kind.rawValue) · \(volume.dimensionsDescription)"
+        if let n = volume.timeSeries?.count { s += " × \(n)" }
+        return s
     }
 }
 

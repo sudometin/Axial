@@ -1,8 +1,33 @@
 import SwiftUI
 import AppKit
 
+/// Receives files opened from Finder ("Open With", double-click, drag onto the Dock icon).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        FileOpenCenter.shared.receive(urls)
+    }
+}
+
+/// Buffers files opened before the window exists, then hands them to the app model.
+@MainActor
+@Observable
+final class FileOpenCenter {
+    static let shared = FileOpenCenter()
+    private(set) var pending: [URL] = []
+
+    nonisolated func receive(_ urls: [URL]) {
+        Task { @MainActor in self.pending += urls }
+    }
+
+    func take() -> [URL] {
+        defer { pending = [] }
+        return pending
+    }
+}
+
 @main
 struct AxialApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
 
     var body: some Scene {
@@ -87,6 +112,10 @@ struct AboutView: View {
                     .font(.callout.weight(.medium))
                 Link("github.com/\(AppInfo.githubUser)", destination: AppInfo.profileURL)
                     .font(.callout)
+                Text("Segmentation models: BrainChop (MIT)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
                 Text("MIT License · For research and education, not for diagnosis.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)

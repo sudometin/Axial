@@ -4,6 +4,7 @@ import AppKit
 enum SidebarItem: Hashable {
     case volume(UUID)
     case anonymizer
+    case batch
 }
 
 struct AppAlert: Identifiable {
@@ -20,6 +21,7 @@ final class AppModel {
     var selection: SidebarItem?
     let anonymizer = AnonymizerModel()
     let recents = RecentStore()
+    let batch = BatchModel()
     var isLoading = false
     var loadingMessage = ""
     var alert: AppAlert?
@@ -38,6 +40,8 @@ final class AppModel {
     func handleDrop(_ urls: [URL]) {
         if selection == .anonymizer {
             anonymizer.add(urls)
+        } else if selection == .batch {
+            batch.add(urls)
         } else {
             open(urls)
         }
@@ -79,6 +83,7 @@ final class AppModel {
     }
 
     func close(_ id: UUID) {
+        for viewer in viewers.values where viewer.comparePartner?.volume.id == id { viewer.endComparison() }
         volumes.removeAll { $0.id == id }
         viewers[id] = nil
         if selection == .volume(id) {

@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import simd
 @testable import Axial
 
 final class GzipTests: XCTestCase {
@@ -223,5 +224,113 @@ final class AnonymizerTests: XCTestCase {
         XCTAssertFalse(rects.isEmpty)
         let masked = try XCTUnwrap(ds[.pixelData]?.value)
         XCTAssertLessThan(masked.filter { $0 > 128 }.count, bytes.filter { $0 > 128 }.count / 10)
+    }
+}
+
+final class SegmentationTests: XCTestCase {
+    func testLargestComponentRemovesIslands() {
+        let d = Segmenter.dim
+        var labels = [UInt8](repeating: 0, count: d * d * d)
+        func idx(_ i: Int, _ j: Int, _ k: Int) -> Int { i + j * d + k * d * d }
+        for i in 10..<20 { for j in 10..<20 { for k in 10..<20 { labels[idx(i, j, k)] = 1 } } } // big blob
+        labels[idx(100, 100, 100)] = 1                                                           // island
+        Segmenter.keepLargestComponent(&labels)
+        XCTAssertEqual(labels[idx(15, 15, 15)], 1)
+        XCTAssertEqual(labels[idx(100, 100, 100)], 0)
+        XCTAssertEqual(labels.filter { $0 != 0 }.count, 1000)
+    }
+
+    func testNormalizationClampsToUnitRange() {
+        let u8 = (0..<10_000).map { UInt8($0 % 256) }
+        let out = Segmenter.normalize(u8, SegmentationModel.brainMask.normalization)
+        XCTAssertEqual(out.min(), 0)
+        XCTAssertEqual(out.max(), 1)
+    }
+
+    func testIntensityScalingMapsToByteRange() {
+        let values = (0..<1000).map { Float($0) }
+        let scaled = Segmenter.scaleIntensity(values)
+        XCTAssertEqual(scaled.first, 0)
+        XCTAssertEqual(scaled.max(), 255)
+    }
+
+    func testWeightsParseForEveryModel() throws {
+        for model in SegmentationModel.allCases {
+            let (layers, classifier, bias) = try MeshNetGPU.loadWeights(model)
+            XCTAssertEqual(layers.count, model.spec.dilations.count)
+            XCTAssertEqual(classifier.count, model.spec.channels * model.spec.classes * 4)
+            XCTAssertEqual(bias.count, model.spec.classes * 4)
+        }
+    }
+
+    func testLabelNames() {
+        XCTAssertEqual(SegmentationModel.structures.labels.count, 17)
+        let parcellation = SegmentationModel.parcellation.labels
+        XCTAssertEqual(parcellation.count, 103)
+        XCTAssertTrue(parcellation.contains { $0.name == "Left Precentral Cortex" && $0.hemisphere == .left })
+        XCTAssertTrue(parcellation.contains { $0.name == "Right Hippocampus" && $0.baseName == "Hippocampus" })
+        XCTAssertTrue(parcellation.contains { $0.name == "Left Thalamus" })
+    }
+}
+
+final class SurfaceTests: XCTestCase {
+    private func sphereField(n: Int, radius: Float) -> [Float] {
+        var f = [Float](repeating: 0, count: n * n * n)
+        let c = Float(n - 1) / 2
+        for z in 0..<n { for y in 0..<n { for x in 0..<n {
+            let d = SIMD3<Float>(Float(x) - c, Float(y) - c, Float(z) - c)
+            f[x + n * (y + n * z)] = simd_length(d) < radius ? 1 : 0
+        } } }
+        return f
+    }
+
+    func testSurfaceNetsMakesClosedOutwardMesh() {
+        let n = 26
+        let mesh = SurfaceBuilder.extract(field: sphereField(n: n, radius: 8), nx: n, ny: n, nz: n, iso: 0.5)
+        XCTAssertFalse(mesh.isEmpty)
+        // Every directed edge must appear once and its reverse once (closed, consistently oriented).
+        var edges = [String: Int]()
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2]
+            for (p, q) in [(a, b), (b, c), (c, a)] { edges["\(p)-\(q)", default: 0] += 1 }
+        }
+        for (key, count) in edges {
+            XCTAssertEqual(count, 1)
+            let parts = key.split(separator: "-")
+            XCTAssertEqual(edges["\(parts[1])-\(parts[0])"], 1)
+        }
+        // Signed volume is positive (outward normals) and close to the sphere's.
+        var volume: Float = 0
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let a = mesh.vertices[Int(mesh.indices[t])], b = mesh.vertices[Int(mesh.indices[t + 1])], c = mesh.vertices[Int(mesh.indices[t + 2])]
+            volume += simd_dot(a, simd_cross(b, c)) / 6
+        }
+        let expected = 4 / 3 * Float.pi * 8 * 8 * 8
+        XCTAssertEqual(volume, expected, accuracy: expected * 0.05)
+    }
+
+    func testSTLHasExpectedSize() throws {
+        var mesh = SurfaceBuilder.extract(field: sphereField(n: 16, radius: 5), nx: 16, ny: 16, nz: 16, iso: 0.5)
+        SurfaceBuilder.computeNormals(&mesh)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("axial-\(UUID()).stl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try STLWriter.write([mesh], to: url)
+        let size = try Data(contentsOf: url).count
+        XCTAssertEqual(size, 84 + mesh.triangleCount * 50)
+    }
+
+    func testInverseAffineRoundTrip() {
+        let affine = Affine(m: [[0, -2, 0, 10], [1.5, 0, 0, -4], [0, 0, 3, 7]])
+        let volume = Volume(name: "t", kind: .nifti, dims: [4, 4, 4], spacing: [1.5, 2, 3], affine: affine,
+                            voxels: [Float](repeating: 0, count: 64))
+        let v = Voxel(x: 1, y: 2, z: 3)
+        XCTAssertEqual(volume.voxel(atWorld: volume.world(v)), v)
+    }
+
+    func testResampleOntoSameGridIsIdentity() {
+        let voxels = (0..<27).map(Float.init)
+        let volume = Volume(name: "t", kind: .nifti, dims: [3, 3, 3], spacing: [1, 1, 1],
+                            affine: .diagonal([1, 1, 1]), voxels: voxels)
+        XCTAssertEqual(OverlayLoader.resample(volume, onto: volume, nearest: true), voxels)
     }
 }

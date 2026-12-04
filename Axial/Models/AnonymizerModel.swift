@@ -112,20 +112,19 @@ final class AnonymizerModel {
         exportProgress = 0
         exportSummary = nil
 
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let report = Self.runExport(items: items, options: options, folder: folder) { id, status, progress in
+        let owner = self // the model lives as long as the app
+        Task.detached(priority: .userInitiated) {
+            let report = AnonymizerModel.runExport(items: items, options: options, folder: folder) { id, status, progress in
                 Task { @MainActor in
-                    guard let self else { return }
-                    if let index = self.items.firstIndex(where: { $0.id == id }) { self.items[index].status = status }
-                    self.exportProgress = progress
+                    if let index = owner.items.firstIndex(where: { $0.id == id }) { owner.items[index].status = status }
+                    owner.exportProgress = progress
                 }
             }
             await MainActor.run {
-                guard let self else { return }
-                self.isExporting = false
-                self.exportProgress = 1
-                self.exportSummary = report
-                self.lastExportFolder = folder
+                owner.isExporting = false
+                owner.exportProgress = 1
+                owner.exportSummary = report
+                owner.lastExportFolder = folder
             }
         }
     }

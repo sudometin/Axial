@@ -1,10 +1,11 @@
 # Sample data
 
-Everything here is **synthetic**. No real person's data is included.
+The phantoms are **synthetic**. `brainchop_t1.nii.gz` is a public, de-identified sample scan redistributed from BrainChop.
 
 | File | What it is |
 |---|---|
 | `phantom_t1.nii.gz` | 128³ head phantom at 1.5 mm, RAS+ orientation |
+| `brainchop_t1.nii.gz` | A real, de-identified T1-weighted brain scan (256³, 1 mm) from the [BrainChop](https://github.com/neuroneural/brainchop) repository (MIT). Use it to try **AI Segmentation**, which needs real anatomy. |
 | `dicom_phantom/` | The same phantom as a 36-slice axial MR series, with **fake** identifiers (`DOE^JANE`, `MRN-0042`, a hospital, physicians, a private tag) and text burned into every image |
 
 The phantom has a bright spot in the **left** hemisphere. In Axial's default (neurological) view it

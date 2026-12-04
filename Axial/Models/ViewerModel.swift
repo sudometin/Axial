@@ -16,7 +16,47 @@ final class ViewerModel {
     var maximizedPlane: Plane?
     var projectionPlane: Plane = .coronal
 
+    // Segmentation
+    var segmentation: LabelMap?
+    var isSegmenting = false
+    var segmentationStatus = ""
+    var segmentationError: String?
+    var showOverlay = true
+    var overlayOpacity: Double = 0.45
+    var skullStripped = false
+    var hiddenLabels: Set<UInt8> = []
+    @ObservationIgnored private var segmentationTask: Task<Void, Never>?
+
     @ObservationIgnored private var projectionCache: [String: [Float]] = [:]
+
+    // 4-D playback
+    var frame = 0
+    var isPlaying = false
+    var playbackFPS: Double = 8
+    @ObservationIgnored var playTask: Task<Void, Never>?
+
+    // SliceMeasurement tools
+    var tool: ViewerTool = .navigate
+    var measurements: [SliceMeasurement] = []
+    var draft: SliceMeasurement?
+
+    // Overlay loaded from a file
+    var fileOverlay: FileOverlay?
+    var showFileOverlay = true
+    var fileOverlayOpacity: Double = 0.7
+    var fileOverlayThreshold: Float = 0
+    var isLoadingOverlay = false
+
+    // Side-by-side comparison with another open scan
+    var comparePartner: ViewerModel?
+    var comparePlane: Plane = .axial
+
+    // Fourth tile: projection or 3-D surface
+    var fourthTile: FourthTile = .projection
+    var maximizedFourthTile = false
+    var surface: SurfaceScene?
+    var isBuildingSurface = false
+    var highlightedLabel: UInt8?
 
     init(volume: Volume) {
         self.volume = volume
@@ -28,11 +68,144 @@ final class ViewerModel {
         PlaneGeometry(volume: volume, plane: plane, radiological: radiological)
     }
 
+    /// Voxels of the frame being shown (4-D images), otherwise the volume itself.
+    var currentVoxels: [Float] {
+        guard let series = volume.timeSeries, frame > 0, frame < series.count else { return volume.voxels }
+        return series.frames[frame]
+    }
+
+    func value(at v: Voxel) -> Float { currentVoxels[volume.index(v.x, v.y, v.z)] }
+
     func image(_ plane: Plane) -> CGImage? {
         let g = geometry(plane)
-        let values = SliceRenderer.slice(volume, geometry: g, index: g.sliceIndex(of: cursor))
+        let index = g.sliceIndex(of: cursor)
+        let values = SliceRenderer.slice(currentVoxels, geometry: g, index: index)
         return SliceRenderer.image(values, width: g.width, height: g.height, window: window,
-                                   colormap: colormap, invert: volume.invert)
+                                   colormap: colormap, invert: volume.invert,
+                                   overlay: overlay(g, slice: index),
+                                   extraOverlay: fileLabelOverlay(g, slice: index),
+                                   stat: fileStatOverlay(g, slice: index))
+    }
+
+    func overlay(_ g: PlaneGeometry, slice: Int) -> SliceRenderer.Overlay? {
+        guard let segmentation, showOverlay || skullStripped else { return nil }
+        return SliceRenderer.Overlay(
+            labels: SliceRenderer.labelSlice(segmentation.labels, geometry: g, index: slice),
+            palette: palette(for: segmentation.model),
+            opacity: showOverlay ? Float(overlayOpacity) : 0,
+            hideOutside: skullStripped
+        )
+    }
+
+    private func palette(for model: SegmentationModel) -> [UInt32] {
+        var palette = [UInt32](repeating: 0, count: 256)
+        for label in model.labels where !hiddenLabels.contains(label.index) {
+            palette[Int(label.index)] = UInt32(label.r) | UInt32(label.g) << 8 | UInt32(label.b) << 16 | 0xFF00_0000
+        }
+        return palette
+    }
+
+    // MARK: Segmentation
+
+    func segment(with model: SegmentationModel) {
+        guard !isSegmenting else { return }
+        isSegmenting = true
+        segmentationError = nil
+        segmentationStatus = "Preparing…"
+        let volume = self.volume
+        segmentationTask = Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try await Segmenter.run(volume, model: model) { status in
+                        Task { @MainActor in self.segmentationStatus = status }
+                    }
+                }.value
+                withAnimation(.easeOut(duration: 0.3)) {
+                    segmentation = result
+                    hiddenLabels = []
+                    showOverlay = true
+                    skullStripped = false
+                }
+            } catch {
+                segmentationError = error.localizedDescription
+            }
+            isSegmenting = false
+        }
+    }
+
+    func clearSegmentation() {
+        withAnimation { segmentation = nil; skullStripped = false; highlightedLabel = nil }
+    }
+
+    /// Moves the crosshair to the centre of a structure.
+    func locate(_ label: UInt8) {
+        guard let centre = segmentation?.centroids[Int(label)] else { return }
+        // The centroid can fall outside a curved structure; snap to the nearest voxel that has the label.
+        cursor = nearestVoxel(of: label, to: centre) ?? centre
+        highlightedLabel = label
+        refreshSurfaceAppearance()
+    }
+
+    private func nearestVoxel(of label: UInt8, to centre: Voxel) -> Voxel? {
+        guard let labels = segmentation?.labels else { return nil }
+        let v = volume
+        if labels[v.index(centre.x, centre.y, centre.z)] == label { return centre }
+        for radius in 1...24 {
+            var best: (Voxel, Int)?
+            for dz in -radius...radius {
+                for dy in -radius...radius {
+                    for dx in -radius...radius where max(abs(dx), abs(dy), abs(dz)) == radius {
+                        let p = Voxel(x: centre.x + dx, y: centre.y + dy, z: centre.z + dz)
+                        guard p.x >= 0, p.y >= 0, p.z >= 0, p.x < v.nx, p.y < v.ny, p.z < v.nz,
+                              labels[v.index(p.x, p.y, p.z)] == label else { continue }
+                        let d = dx * dx + dy * dy + dz * dz
+                        if best == nil || d < best!.1 { best = (p, d) }
+                    }
+                }
+            }
+            if let best { return best.0 }
+        }
+        return nil
+    }
+
+    /// The structure under a voxel, if any.
+    func structure(at voxel: Voxel) -> (label: SegmentLabel, volumeML: Double)? {
+        guard let seg = segmentation else { return nil }
+        let index = seg.labels[volume.index(voxel.x, voxel.y, voxel.z)]
+        guard index != 0, let label = seg.label(at: index) else { return nil }
+        return (label, seg.volumeML(index))
+    }
+
+    func showAllLabels() { hiddenLabels = []; refreshSurfaceAppearance() }
+
+    func hideAllLabels() {
+        hiddenLabels = Set(segmentation?.model.labels.map(\.index) ?? [])
+        refreshSurfaceAppearance()
+    }
+
+    func toggle(_ label: UInt8) {
+        if hiddenLabels.contains(label) { hiddenLabels.remove(label) } else { hiddenLabels.insert(label) }
+        refreshSurfaceAppearance()
+    }
+
+    /// Writes the label map as NIfTI with the image's geometry.
+    func exportSegmentation(to url: URL) throws {
+        guard let segmentation else { return }
+        let labelVolume = Volume(name: volume.name, kind: .nifti, dims: [volume.nx, volume.ny, volume.nz],
+                                 spacing: volume.spacing, affine: volume.affine,
+                                 voxels: segmentation.labels.map { Float($0) })
+        try NIfTI.write(labelVolume, to: url)
+    }
+
+    /// Volume per structure as CSV.
+    func segmentationCSV() -> String {
+        guard let segmentation else { return "" }
+        var csv = "label,name,hemisphere,voxels,volume_ml\n"
+        for label in segmentation.model.labels {
+            let n = segmentation.counts[Int(label.index)]
+            csv += "\(label.index),\"\(label.name)\",\(label.hemisphere.rawValue),\(n),\(String(format: "%.3f", Double(n) * segmentation.voxelVolumeML))\n"
+        }
+        return csv
     }
 
     func projectionImage() -> CGImage? {

@@ -13,4 +13,3 @@ build/
 *.dcm
 !SampleData/**/*.dcm
 axial-reidentification-key.csv
-*.dmg

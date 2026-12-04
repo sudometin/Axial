@@ -4,7 +4,7 @@ import AppKit
 /// Project links and version, shown in About, Help and the welcome screen.
 enum AppInfo {
     /// ← Change this to your GitHub username.
-    static let githubUser = "maasker"
+    static let githubUser = "sudometin"
     static let author = "Matin Hassanloo"
 
     static var repositoryURL: URL { URL(string: "https://github.com/\(githubUser)/Axial")! }

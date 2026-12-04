@@ -80,28 +80,54 @@ enum NIfTI {
         guard let bytesPerVoxel = bytesPerVoxel(datatype) else { throw NIfTIError.unsupportedDatatype(datatype) }
         guard data.count >= voxOffset + count * bytesPerVoxel else { throw NIfTIError.truncated }
 
-        var values = try readSamples(r.data, offset: voxOffset, count: count, datatype: datatype, littleEndian: r.littleEndian)
-        if slope != 1 || intercept != 0 {
-            for i in values.indices { values[i] = values[i] * slope + intercept }
+        func frame(_ t: Int) throws -> [Float] {
+            var values = try readSamples(r.data, offset: voxOffset + t * count * bytesPerVoxel, count: count,
+                                         datatype: datatype, littleEndian: r.littleEndian)
+            if slope != 1 || intercept != 0 {
+                for i in values.indices { values[i] = values[i] * slope + intercept }
+            }
+            return values
+        }
+        let values = try frame(0)
+
+        // 4-D: keep up to ~1.6 GB of frames in memory.
+        let available = (data.count - voxOffset) / max(count * bytesPerVoxel, 1)
+        let maxFrames = max(1, 400_000_000 / max(count, 1))
+        let frameCount = min(nt, available, maxFrames)
+        var extraFrames: [[Float]] = []
+        if frameCount > 1 {
+            for t in 1..<frameCount { extraFrames.append(try frame(t)) }
+        }
+        var repetitionTime: Double? = nil
+        if nt > 1, pixdim[4] > 0 {
+            switch r.u8(123) & 0x38 {
+            case 16: repetitionTime = pixdim[4] / 1000          // ms
+            case 24: repetitionTime = pixdim[4] / 1_000_000     // µs
+            default: repetitionTime = pixdim[4]                  // s (or unspecified)
+            }
         }
 
+        var timeDescription = "\(nt)"
+        if let tr = repetitionTime { timeDescription += String(format: " · TR %.3g s", tr) }
         var info: [InfoItem] = [
             InfoItem(label: "Format", value: "NIfTI-1"),
             InfoItem(label: "Dimensions", value: ndim >= 4 && nt > 1 ? "\(nx) × \(ny) × \(nz) × \(nt)" : "\(nx) × \(ny) × \(nz)"),
             InfoItem(label: "Voxel size", value: (1...3).map { String(format: "%.2f", abs(pixdim[$0])) }.joined(separator: " × ") + " mm"),
             InfoItem(label: "Data type", value: datatypeName(datatype)),
+            InfoItem(label: "Time points", value: timeDescription),
             InfoItem(label: "Orientation", value: sformCode > 0 ? "sform (code \(sformCode))" : qformCode > 0 ? "qform (code \(qformCode))" : "none (voxel grid)"),
         ]
         if !descrip.isEmpty { info.append(InfoItem(label: "Description", value: descrip)) }
 
         var notes: [String] = []
-        if nt > 1 { notes.append("4-D image: showing volume 1 of \(nt).") }
+        if nt > 1 && frameCount < nt { notes.append("4-D image: loaded \(frameCount) of \(nt) time points (memory limit).") }
         if sformCode <= 0 && qformCode <= 0 { notes.append("No orientation in header; displayed in voxel order.") }
 
         return Volume.reoriented(
             name: name, kind: .nifti,
             dims: [nx, ny, nz], affine: affine, voxels: values,
-            info: info, notes: notes, sourceURLs: sourceURL.map { [$0] } ?? []
+            info: info, notes: notes, sourceURLs: sourceURL.map { [$0] } ?? [],
+            extraFrames: extraFrames, repetitionTime: repetitionTime
         )
     }
 

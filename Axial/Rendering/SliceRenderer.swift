@@ -128,11 +128,16 @@ struct PlaneGeometry {
 enum SliceRenderer {
     /// Extracts one slice in display orientation.
     static func slice(_ volume: Volume, geometry g: PlaneGeometry, index: Int) -> [Float] {
+        slice(volume.voxels, geometry: g, index: index)
+    }
+
+    /// Extracts one slice of any array on the volume's grid (e.g. a 4-D frame or a resampled overlay).
+    static func slice(_ voxels: [Float], geometry g: PlaneGeometry, index: Int) -> [Float] {
         let w = g.width, h = g.height
         var out = [Float](repeating: 0, count: w * h)
         let s = min(max(index, 0), g.sliceCount - 1)
         let (start, dc, dr) = g.walk(slice: s)
-        volume.voxels.withUnsafeBufferPointer { src in
+        voxels.withUnsafeBufferPointer { src in
             out.withUnsafeMutableBufferPointer { dst in
                 for row in 0..<h {
                     var i = start + row * dr
@@ -170,9 +175,50 @@ enum SliceRenderer {
         return out
     }
 
-    /// Converts scalar values to an RGB image through a window and colormap.
+    /// Extracts one slice of a label volume in display orientation.
+    static func labelSlice(_ labels: [UInt8], geometry g: PlaneGeometry, index: Int) -> [UInt8] {
+        let w = g.width, h = g.height
+        var out = [UInt8](repeating: 0, count: w * h)
+        let s = min(max(index, 0), g.sliceCount - 1)
+        let (start, dc, dr) = g.walk(slice: s)
+        labels.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<h {
+                    var i = start + row * dr
+                    let o = row * w
+                    for col in 0..<w {
+                        dst[o + col] = src[i]
+                        i += dc
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Label overlay settings for `image(...)`.
+    struct Overlay {
+        var labels: [UInt8]
+        /// RGBX colour per label index (256 entries); 0 alpha byte = hidden.
+        var palette: [UInt32]
+        var opacity: Float
+        /// Darken everything outside the labelled region (skull-stripped look).
+        var hideOutside: Bool
+    }
+
+    /// Continuous overlay such as an fMRI statistics map: warm colours for positive values,
+    /// cool colours for negative ones, transparent below the threshold.
+    struct StatOverlay {
+        var values: [Float]
+        var threshold: Float
+        var maxAbs: Float
+        var opacity: Float
+    }
+
+    /// Converts scalar values to an RGB image through a window and colormap, optionally blending overlays.
     static func image(_ values: [Float], width: Int, height: Int, window: WindowLevel,
-                      colormap: Colormap, invert: Bool = false) -> CGImage? {
+                      colormap: Colormap, invert: Bool = false, overlay: Overlay? = nil,
+                      extraOverlay: Overlay? = nil, stat: StatOverlay? = nil) -> CGImage? {
         guard width > 0, height > 0, values.count == width * height else { return nil }
         let lut = colormap.lut
         let low = window.low
@@ -190,6 +236,9 @@ enum SliceRenderer {
                 }
             }
         }
+        if let stat, stat.values.count == pixels.count { blend(&pixels, stat: stat) }
+        if let extraOverlay, extraOverlay.labels.count == pixels.count { blend(&pixels, overlay: extraOverlay) }
+        if let overlay, overlay.labels.count == pixels.count { blend(&pixels, overlay: overlay) }
         let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
         guard let provider = CGDataProvider(data: data as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
@@ -200,6 +249,43 @@ enum SliceRenderer {
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         )
+    }
+
+    private static func blend(_ pixels: inout [UInt32], overlay: Overlay) {
+        let a = min(max(overlay.opacity, 0), 1)
+        let palette = overlay.palette
+        for i in 0..<pixels.count {
+            let label = Int(overlay.labels[i])
+            let base = pixels[i]
+            var r = Float(base & 0xFF), g = Float((base >> 8) & 0xFF), b = Float((base >> 16) & 0xFF)
+            if label == 0 {
+                guard overlay.hideOutside else { continue }
+                r *= 0.12; g *= 0.12; b *= 0.12
+            } else {
+                let c = palette[label]
+                guard (c >> 24) != 0 else { continue }
+                r += (Float(c & 0xFF) - r) * a
+                g += (Float((c >> 8) & 0xFF) - g) * a
+                b += (Float((c >> 16) & 0xFF) - b) * a
+            }
+            pixels[i] = UInt32(r) | UInt32(g) << 8 | UInt32(b) << 16 | 0xFF00_0000
+        }
+    }
+
+    private static func blend(_ pixels: inout [UInt32], stat: StatOverlay) {
+        let a = min(max(stat.opacity, 0), 1)
+        let span = max(stat.maxAbs - stat.threshold, 1e-6)
+        for i in 0..<pixels.count {
+            let v = stat.values[i]
+            guard v.isFinite, abs(v) > stat.threshold, abs(v) > 0 else { continue }
+            let t = min((abs(v) - stat.threshold) / span, 1)
+            // positive: red → yellow; negative: blue → cyan
+            let (cr, cg, cb): (Float, Float, Float) = v > 0 ? (255, 40 + 215 * t, 20 * t) : (20 * t, 90 + 165 * t, 255)
+            let base = pixels[i]
+            let r = Float(base & 0xFF), g = Float((base >> 8) & 0xFF), b = Float((base >> 16) & 0xFF)
+            let nr = r + (cr - r) * a, ng = g + (cg - g) * a, nb = b + (cb - b) * a
+            pixels[i] = UInt32(nr) | UInt32(ng) << 8 | UInt32(nb) << 16 | 0xFF00_0000
+        }
     }
 
     /// 8-bit grayscale image with min–max scaling, used for text recognition.

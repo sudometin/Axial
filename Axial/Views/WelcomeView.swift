@@ -36,7 +36,7 @@ struct WelcomeView: View {
                 .shadow(color: Theme.accent.opacity(0.35), radius: 30)
             Text("Axial")
                 .font(.system(size: 40, weight: .bold, design: .rounded))
-            Text("View brain scans and strip patient details from them,\nprivately, on your Mac.")
+            Text("View brain scans, segment them with on-device AI,\nand strip patient details, privately on your Mac.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

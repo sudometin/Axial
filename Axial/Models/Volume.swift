@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Voxel-to-world transform. `m` is 3 rows × 4 columns, row-major:
 /// world = M · [i, j, k, 1]ᵀ, world coordinates in RAS+ millimetres.
@@ -145,6 +146,26 @@ final class Volume: Identifiable {
     let notes: [String]
     let sourceURLs: [URL]
     let modality: String?
+    /// All time points of a 4-D image (frame 0 equals `voxels`), in the same canonical voxel order.
+    let timeSeries: TimeSeries?
+
+    struct TimeSeries {
+        let frames: [[Float]]
+        /// Seconds between frames, when the header says.
+        let repetitionTime: Double?
+        var count: Int { frames.count }
+    }
+
+    /// Small mid-axial preview for lists (computed once, on first use).
+    lazy var thumbnail: CGImage? = {
+        let g = PlaneGeometry(volume: self, plane: .axial, radiological: false)
+        let values = SliceRenderer.slice(voxels, geometry: g, index: nz / 2)
+        guard let image = SliceRenderer.image(values, width: g.width, height: g.height, window: presetWindow ?? autoWindow,
+                                              colormap: .gray, invert: invert) else { return nil }
+        let size = g.physicalSize
+        let scale = 96 / max(size.width, size.height, 1)
+        return SliceRenderer.resample(image, width: max(Int(size.width * scale), 1), height: max(Int(size.height * scale), 1), smooth: true)
+    }()
 
     var minValue: Float { stats.min }
     var maxValue: Float { stats.max }
@@ -157,7 +178,8 @@ final class Volume: Identifiable {
         name: String, kind: Kind,
         dims: [Int], spacing: [Double], affine: Affine, voxels: [Float],
         presetWindow: WindowLevel? = nil, invert: Bool = false,
-        info: [InfoItem] = [], notes: [String] = [], sourceURLs: [URL] = [], modality: String? = nil
+        info: [InfoItem] = [], notes: [String] = [], sourceURLs: [URL] = [], modality: String? = nil,
+        timeSeries: TimeSeries? = nil
     ) {
         precondition(dims.count == 3 && dims[0] * dims[1] * dims[2] == voxels.count, "Voxel count mismatch")
         self.name = name
@@ -175,6 +197,7 @@ final class Volume: Identifiable {
         self.notes = notes
         self.sourceURLs = sourceURLs
         self.modality = modality
+        self.timeSeries = timeSeries
     }
 
     /// Builds a volume, reorienting 3-D data to the closest canonical RAS+ orientation.
@@ -182,20 +205,25 @@ final class Volume: Identifiable {
         name: String, kind: Kind,
         dims: [Int], affine: Affine, voxels: [Float],
         presetWindow: WindowLevel? = nil, invert: Bool = false,
-        info: [InfoItem] = [], notes: [String] = [], sourceURLs: [URL] = [], modality: String? = nil
+        info: [InfoItem] = [], notes: [String] = [], sourceURLs: [URL] = [], modality: String? = nil,
+        extraFrames: [[Float]] = [], repetitionTime: Double? = nil
     ) -> Volume {
         let safeAffine = affine.isDegenerate ? Affine.identity : affine
         let result: (voxels: [Float], dims: [Int], affine: Affine)
+        var frames: [[Float]] = []
         if dims[2] > 1 {
             result = canonicalize(voxels: voxels, dims: dims, affine: safeAffine)
+            frames = extraFrames.map { canonicalize(voxels: $0, dims: dims, affine: safeAffine).voxels }
         } else {
             result = (voxels, dims, safeAffine)
+            frames = extraFrames
         }
+        let series = frames.isEmpty ? nil : TimeSeries(frames: [result.voxels] + frames, repetitionTime: repetitionTime)
         return Volume(
             name: name, kind: kind,
             dims: result.dims, spacing: result.affine.columnNorms, affine: result.affine, voxels: result.voxels,
             presetWindow: presetWindow, invert: invert, info: info, notes: notes, sourceURLs: sourceURLs,
-            modality: modality
+            modality: modality, timeSeries: series
         )
     }
 
